@@ -151,9 +151,13 @@ uv run cover.py <slug> [--port 8790]             # отдельный конст
   (`question_seconds`, `answer_groups`, `question_labels`…). Не читает файлы и не зовёт ffmpeg; длительность озвучки
   приходит функцией. `build` по сценарию нарезает звук, рисует слайды (`render_slide`) и считает главы (`chapters`).
   Предпросмотр берёт слайды из того же сценария (`preview_slides`): слайда, которого не будет в ролике, в нём нет.
-  Побочные эффекты сборки собраны в `Media` (нарезка, диктор, музыка, видео ответа, кодировщик `FfmpegEncoder`):
-  `build(..., media=...)`. Тесты подставляют `FakeMedia` из `tests/test_build_media.py` — звук слайдов и первый кадр
-  проверяются без ffmpeg; через настоящий ffmpeg идёт один сквозной тест (`test_build_regular_round_answer_seconds`).
+  Побочные эффекты сборки собраны в `Media` (нарезка, диктор, музыка, видео ответа и кодирование):
+  `build(..., media=...)`. Ролик собирается по сегментам: каждый слайд — отдельное видео без звука
+  (`video_segment`, получает последний кадр предыдущего слайда для перехода и возвращает свой), звук ролика —
+  один AAC (`audio_track`, кодируется параллельно с видео), в конце `concat` склеивает всё с `-c copy`.
+  Тесты подставляют `FakeMedia` из `tests/test_build_media.py` — звук слайдов и первый кадр
+  проверяются без ffmpeg; сквозные тесты с настоящим ffmpeg — `test_build_regular_round_answer_seconds`
+  и `tests/test_incremental_build.py`.
   Остальная логика лежит в `quiz_core.py`: `Workspace` (пути, блокировки проекта, чтение и запись
   `project.json`), `parse_track_list`, `Renderer` (слайды на Pillow), `preview`, `answers_sheet`,
   `download_tracks`, `find_covers`, `build` + `VideoWriter` (pipe в ffmpeg).

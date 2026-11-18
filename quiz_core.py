@@ -2015,85 +2015,98 @@ class Media:
 
         return answer_video_file(self.ws, url), youtube.parse_url(url)[1] or 0
 
-    def encoder(self, out, width, height, chunks, cancel=None, on_frame=None):
-        return FfmpegEncoder(out, width, height, chunks, cancel, on_frame)
+    def audio_track(self, out, chunks, cancel=None):
+        encode_audio_track(out, chunks, cancel)
+
+    def video_segment(self, out, width, height, frames, n, previous, cancel=None, on_frame=None):
+        return encode_video_segment(out, width, height, frames, n, previous, cancel, on_frame)
+
+    def concat(self, segments, audio, out):
+        concat_segments(segments, audio, out)
 
 
-class FfmpegEncoder:
-    """Звук слайдов в WAV, кадры — сразу в ffmpeg (x264). Готовый файл появляется только после close()."""
+def _run_ffmpeg(cmd, cancel=None):
+    """Запускает ffmpeg и ждёт его; при отмене останавливает. Ошибка ffmpeg — QuizError с его сообщением."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    while True:
+        try:
+            proc.wait(timeout=0.2)
+            break
+        except subprocess.TimeoutExpired:
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                proc.wait()
+                raise Cancelled() from None
+    if proc.returncode != 0:
+        raise QuizError(f"ffmpeg завершился с ошибкой:\n{proc.stderr.read().decode(errors='replace').strip()}")
 
-    def __init__(self, out, width, height, chunks, cancel=None, on_frame=None):
-        self.out, self.partial = out, out.with_suffix(".part.mp4")
-        self.tmp = tempfile.TemporaryDirectory(prefix="quiz_")
-        audio_path = Path(self.tmp.name) / "audio.wav"
-        with wave.open(str(audio_path), "wb") as w:
+
+def _partial(out):
+    """Недописанный файл рядом с готовым: появляется под настоящим именем только целиком."""
+    return out.with_name(f"{out.stem}.part{out.suffix}")
+
+
+def encode_audio_track(out, chunks, cancel=None):
+    """Звук ролика (части по слайдам) → AAC 192k в out."""
+    partial = _partial(out)
+    with tempfile.TemporaryDirectory(prefix="quiz_") as tmp:
+        wav = Path(tmp) / "audio.wav"
+        with wave.open(str(wav), "wb") as w:
             w.setnchannels(2)
             w.setsampwidth(2)
             w.setframerate(SAMPLE_RATE)
             for chunk in chunks:
                 w.writeframes((np.clip(chunk, -1, 1) * 32767).astype("<i2").tobytes())
-        cmd = [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-y",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            f"{width}x{height}",
-            "-r",
-            str(FPS),
-            "-i",
-            "-",
-            "-i",
-            str(audio_path),
-            "-map",
-            "0:v",
-            "-map",
-            "1:a",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            str(self.partial),
-        ]
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.writer = VideoWriter(self.proc, cancel, on_frame)
-
-    def segment(self, frames, n):
-        self.writer.segment(frames, n)
-
-    def close(self):
         try:
-            self.proc.stdin.close()
-            err = self.proc.stderr.read().decode(errors="replace")
-            if self.proc.wait() != 0:
-                raise QuizError(f"ffmpeg завершился с ошибкой:\n{err.strip()}")
-            os.replace(self.partial, self.out)
-        except BaseException:
-            self.abort()
-            raise
+            _run_ffmpeg(
+                ["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "aac", "-b:a", "192k", str(partial)], cancel
+            )
+            os.replace(partial, out)
         finally:
-            self.tmp.cleanup()
+            partial.unlink(missing_ok=True)
 
-    def abort(self):
-        """Остановить ffmpeg и убрать недописанный файл (ошибка или отмена сборки)."""
-        self.proc.kill()
-        self.proc.wait()
-        self.partial.unlink(missing_ok=True)
-        self.tmp.cleanup()
+
+X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
+
+
+def encode_video_segment(out, width, height, frames, n, previous, cancel=None, on_frame=None):
+    """Кадры одного слайда → видео без звука в out. previous — последний кадр предыдущего слайда (для перехода).
+    Возвращает последний кадр этого слайда."""
+    partial = _partial(out)
+    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}"]
+    cmd += ["-r", str(FPS), "-i", "-", "-an", *X264, str(partial)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    writer = VideoWriter(proc, cancel, on_frame)
+    writer.last = previous
+    try:
+        writer.segment(frames, n)
+        proc.stdin.close()
+        err = proc.stderr.read().decode(errors="replace")
+        if proc.wait() != 0:
+            raise QuizError(f"ffmpeg завершился с ошибкой:\n{err.strip()}")
+        os.replace(partial, out)
+    except BaseException:  # отрисовка, отмена или ffmpeg — недописанного сегмента не остаётся
+        proc.kill()
+        proc.wait()
+        partial.unlink(missing_ok=True)
+        raise
+    return writer.last
+
+
+def concat_segments(segments, audio, out):
+    """Склейка сегментов слайдов и звука ролика без перекодирования."""
+    partial = _partial(out)
+    with tempfile.TemporaryDirectory(prefix="quiz_") as tmp:
+        listing = Path(tmp) / "segments.txt"
+        quote = lambda p: str(Path(p).resolve()).replace("'", "'\\''")
+        listing.write_text("".join(f"file '{quote(p)}'\n" for p in segments), encoding="utf-8")
+        cmd = ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-i", str(audio)]
+        cmd += ["-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", str(partial)]
+        try:
+            _run_ffmpeg(cmd)
+            os.replace(partial, out)
+        finally:
+            partial.unlink(missing_ok=True)
 
 
 def build(ws, slug, limit=None, log=print, progress=None, cancel=None, round_id=None, narration="voiced", media=None):
@@ -2233,14 +2246,29 @@ def build(ws, slug, limit=None, log=print, progress=None, cancel=None, round_id=
             stage = "Собираю видео" + (f", осталось ~{fmt_ts(eta)}" if eta else "")
             progress(0.05 + 0.93 * frac, stage)
 
-    sink = media.encoder(out, renderer.W, renderer.H, chunks, cancel, on_frame)
-    try:
-        for slide, chunk in zip(slides, chunks):
-            sink.segment(render_slide(renderer, slide, chunk, social_cover, videos), slide.frames)
-    except BaseException:  # отрисовка, отмена или ffmpeg — недописанного ролика не остаётся
-        sink.abort()
-        raise
-    sink.close()
+    stop = threading.Event()  # отмена или ошибка: остановить и кодирование звука
+    with tempfile.TemporaryDirectory(prefix=".build_", dir=out_dir) as tmp, ThreadPoolExecutor(1) as audio_pool:
+        audio_file = Path(tmp) / "audio.m4a"
+        audio_job = audio_pool.submit(media.audio_track, audio_file, chunks, stop)
+        try:
+            segments, last = [], None
+            for k, (slide, chunk) in enumerate(zip(slides, chunks)):
+                seg = Path(tmp) / f"{k:03}.mp4"
+                frames = render_slide(renderer, slide, chunk, social_cover, videos)
+                last = media.video_segment(seg, renderer.W, renderer.H, frames, slide.frames, last, cancel, on_frame)
+                segments.append(seg)
+            while True:  # звук кодируется параллельно; отмену проверяем и пока ждём его
+                try:
+                    audio_job.result(timeout=0.2)
+                    break
+                except TimeoutError:
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled() from None
+        except BaseException:
+            stop.set()
+            raise
+        progress(0.98, "Склеиваю ролик")
+        media.concat(segments, audio_file, out)
 
     # 6. Значок YouTube и текст описания с таймкодами
     progress(0.99, "Готовлю значок и описание")

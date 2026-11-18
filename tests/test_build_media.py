@@ -1,6 +1,7 @@
 """Сборка ролика с тестовыми побочными эффектами: без ffmpeg, сети и диктора."""
 
 import numpy as np
+import pytest
 from PIL import Image
 
 import quiz_core as qc
@@ -15,10 +16,19 @@ def _ramp(start, samples):
 
 
 class FakeMedia:
+    """Побочные эффекты сборки без ffmpeg: запоминает звук ролика, сегменты слайдов и склейку."""
+
     def __init__(self):
-        self.slides = []  # (кадров, звук слайда, первый кадр или None, если это поток кадров)
+        self.encoded = []  # (файл сегмента, кадров, первый кадр или None, если это поток кадров)
+        self.chunks = []  # звук ролика по слайдам
+        self.concats = []  # списки сегментов, переданные в склейку
         self.cuts = []
-        self.aborted = False
+        self.previous = []  # последний кадр предыдущего слайда, переданный каждому сегменту (переход)
+
+    @property
+    def slides(self):
+        """(кадров, звук слайда, первый кадр или None) — по слайдам ролика."""
+        return [(n, chunk, img) for (_, n, img), chunk in zip(self.encoded, self.chunks)]
 
     def cut(self, path, start, samples):
         self.cuts.append((str(path), start, samples))
@@ -33,24 +43,20 @@ class FakeMedia:
     def video(self, url):
         return "/video.mp4", 5.0
 
-    def encoder(self, out, width, height, chunks, cancel=None, on_frame=None):
-        media = self
+    def audio_track(self, out, chunks, cancel=None):
+        self.chunks = list(chunks)
+        out.write_bytes(b"aac")
 
-        class Sink:
-            def __init__(self):
-                self.i = 0
+    def video_segment(self, out, width, height, frames, n, previous, cancel=None, on_frame=None):
+        static = isinstance(frames, Image.Image)
+        self.previous.append(previous)
+        self.encoded.append((out, n, frames if static else None))
+        out.write_bytes(b"segment")
+        return frames if static else Image.new("RGB", (width, height))
 
-            def segment(self, frames, n):
-                media.slides.append((n, chunks[self.i], frames if isinstance(frames, Image.Image) else None))
-                self.i += 1
-
-            def close(self):
-                out.write_bytes(b"")
-
-            def abort(self):
-                media.aborted = True
-
-        return Sink()
+    def concat(self, segments, audio, out):
+        self.concats.append(list(segments))
+        out.write_bytes(b"")
 
 
 def _quiz(tmp_path, tracks, **kw):
@@ -118,16 +124,32 @@ def test_video_answer_sounds_from_video(tmp_path):
     assert media.slides[3][1][k, 0] == np.float32((5 * SR + k) / 1e7)
 
 
-def test_failed_slide_drawing_aborts_encoder(tmp_path, monkeypatch):
+def test_each_slide_is_its_own_segment_concatenated_in_scenario_order(tmp_path):
     ws, slug = _quiz(tmp_path, [{"title": "П", "artist": "А", "start": 30.0}])
     media = FakeMedia()
+    result = qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=media)
+    assert len(media.encoded) == 4  # заставка раунда, вопрос, «Ответы», ответ
+    assert media.concats == [[path for path, _, _ in media.encoded]]
+    assert sum(n for _, n, _ in media.encoded) == round(result["duration"] * qc.FPS)
+
+
+def test_each_segment_starts_with_transition_from_previous_slide(tmp_path):
+    ws, slug = _quiz(tmp_path, [{"title": "П", "artist": "А", "start": 30.0}])
+    media = FakeMedia()
+    qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=media)
+    round_intro, answers_intro = media.encoded[0][2], media.encoded[2][2]
+    assert media.previous[0] is None  # первый слайд ролика появляется без перехода
+    assert media.previous[1] is round_intro
+    assert media.previous[3] is answers_intro
+
+
+def test_failed_slide_drawing_leaves_no_video(tmp_path, monkeypatch):
+    ws, slug = _quiz(tmp_path, [{"title": "П", "artist": "А", "start": 30.0}])
 
     def broken(*_):
         raise RuntimeError("не нарисовалось")
 
     monkeypatch.setattr(qc.Renderer, "answer_card", broken)
-    try:
-        qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=media)
-    except RuntimeError:
-        pass
-    assert media.aborted
+    with pytest.raises(RuntimeError):
+        qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=FakeMedia())
+    assert not list((ws.project_dir(slug) / "output").glob("*.mp4"))
