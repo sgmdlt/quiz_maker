@@ -52,7 +52,7 @@ def test_segmented_video_keeps_every_frame_and_sound_in_sync(tmp_path):
     assert abs(audio_seconds - video_seconds) < 0.05
 
 
-def test_failed_slide_drawing_leaves_no_files(tmp_path, monkeypatch):
+def test_failed_slide_drawing_leaves_no_partial_files(tmp_path, monkeypatch):
     ws, slug = _quiz(tmp_path)
 
     def broken(*_):
@@ -61,4 +61,30 @@ def test_failed_slide_drawing_leaves_no_files(tmp_path, monkeypatch):
     monkeypatch.setattr(qc.Renderer, "answer_card", broken)
     with pytest.raises(RuntimeError):
         qc.build(ws, slug, round_id="r1", log=lambda *_: None)
-    assert not list((ws.project_dir(slug) / "output").iterdir())
+    output = ws.project_dir(slug) / "output"
+    assert not list(output.glob("*.mp4"))  # ролика нет
+    assert not list(output.rglob("*.part.*"))  # недописанных файлов нет; готовые сегменты остаются в кэше
+
+
+def _track_ids(ws, slug):
+    return [t["id"] for t in ws.load(slug)["tracks"]]
+
+
+def test_unchanged_quiz_reuses_every_segment(tmp_path):
+    ws, slug = _quiz(tmp_path)
+    first = qc.build(ws, slug, round_id="r1", log=lambda *_: None)
+    second = qc.build(ws, slug, round_id="r1", log=lambda *_: None)
+    assert first["cache"] == {"segments_reused": 0, "segments_encoded": 6}  # 6 слайдов, кэш пуст
+    assert second["cache"] == {"segments_reused": 6, "segments_encoded": 0}
+    assert _probe(tmp_path / second["video"]) == _probe(tmp_path / first["video"])
+
+
+def test_track_title_edit_reencodes_its_answer_and_next_slide(tmp_path):
+    ws, slug = _quiz(tmp_path)
+    qc.build(ws, slug, round_id="r1", log=lambda *_: None)
+    ws.patch_track(slug, _track_ids(ws, slug)[0], {"title": "Новое название"})
+    result = qc.build(ws, slug, round_id="r1", log=lambda *_: None)
+    assert result["cache"] == {"segments_reused": 4, "segments_encoded": 2}  # ответ 1 и переход в ответ 2
+    frames, video_seconds, audio_seconds = _probe(tmp_path / result["video"])
+    assert frames == 10 * qc.FPS
+    assert abs(audio_seconds - video_seconds) < 0.05

@@ -15,6 +15,7 @@ quiz_core.py — ядро конструктора: проекты квизов,
 
 import copy
 import csv
+import dataclasses
 import hashlib
 import io
 import itertools
@@ -32,7 +33,7 @@ import time
 import wave
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -1993,6 +1994,58 @@ def render_slide(renderer, slide, audio, social_cover, videos):
     return renderer.answer_card(t["label"], row, side)
 
 
+CACHE_VERSION = 1  # поднять при изменении отрисовки или кодирования слайдов: старый кэш сегментов не подойдёт
+# поля трека, которых нет на слайде ответа (подсказка и вопрос попадают на слайд вопроса через его подписи)
+PICTURE_FREE_TRACK_FIELDS = ("path", "start", "start2", "hint", "question")
+
+
+def _strings(value):
+    """Все строки внутри значения (словари, списки, пути)."""
+    if isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
+    elif isinstance(value, (str, Path)):
+        yield str(value)
+
+
+def _sha1_json(data):
+    return hashlib.sha1(json.dumps(data, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def slide_content(slide, look, stamp, social_cover=""):
+    """Отпечаток всего, от чего зависят пиксели слайда. Чистая функция: файлы учитываются через stamp(строка) —
+    (mtime, размер) файла или видео по ссылке, None для строк, которые не файлы. look — оформление и размер кадра.
+    Звук входит только у вопроса (по нему рисуется кольцо); у остальных правка звука картинку не трогает."""
+    data = {
+        "version": CACHE_VERSION,
+        "look": look,
+        "kind": slide.kind,
+        "frames": slide.frames,
+        "lead_frames": slide.lead_frames,
+        "track_frames": slide.track_frames,
+        "round_id": slide.round_id,
+        "texts": slide.texts,
+    }
+    if slide.kind in ("answer", "triple_answer"):  # остальные слайды рисуются только по подписям (и звуку)
+        data["tracks"] = [{k: v for k, v in t.items() if k not in PICTURE_FREE_TRACK_FIELDS} for t in slide.tracks]
+    if slide.kind == "question":
+        data["sound"] = [{"part": type(p).__name__, **dataclasses.asdict(p)} for p in slide.sound]
+        data["music"] = slide.music
+    if slide.kind == "social_cover":
+        data["social_cover"] = str(social_cover)
+    names = sorted({s.split("#")[0] for s in _strings(data)})  # «шрифт.ttf#Начертание» — файл шрифта
+    data["files"] = {name: st for name in names if (st := stamp(name))}
+    return _sha1_json(data)
+
+
+def segment_key(content, previous_content):
+    """Ключ сегмента: свой отпечаток и отпечаток предыдущего слайда — с его последнего кадра начинается переход."""
+    return _sha1_json([content, previous_content])
+
+
 class Media:
     """Побочные эффекты сборки: нарезка звука, диктор, фоновая музыка, видео ответа и кодирование ролика.
     В тестах вместо него подставляется заглушка с теми же методами."""
@@ -2017,6 +2070,9 @@ class Media:
 
     def audio_track(self, out, chunks, cancel=None):
         encode_audio_track(out, chunks, cancel)
+
+    def encoder_signature(self):
+        return encoder_signature()
 
     def video_segment(self, out, width, height, frames, n, previous, cancel=None, on_frame=None):
         return encode_video_segment(out, width, height, frames, n, previous, cancel, on_frame)
@@ -2067,6 +2123,33 @@ def encode_audio_track(out, chunks, cancel=None):
 
 
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
+
+
+@lru_cache(maxsize=1)
+def encoder_signature():
+    """Версия ffmpeg и параметры x264: сегменты с другой подписью склеивать нельзя."""
+    out = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, check=True).stdout
+    return " ".join([out.splitlines()[0], *X264])
+
+
+def file_stamp(path):
+    """[mtime, размер] файла или None, если файла нет."""
+    if not path:
+        return None
+    try:
+        st = Path(path).stat()
+    except (OSError, ValueError):
+        return None
+    return [st.st_mtime_ns, st.st_size] if Path(path).is_file() else None
+
+
+def _write_atomic(path, write):
+    partial = _partial(path)
+    try:
+        write(partial)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def encode_video_segment(out, width, height, frames, n, previous, cancel=None, on_frame=None):
@@ -2246,6 +2329,34 @@ def build(ws, slug, limit=None, log=print, progress=None, cancel=None, round_id=
             stage = "Собираю видео" + (f", осталось ~{fmt_ts(eta)}" if eta else "")
             progress(0.05 + 0.93 * frac, stage)
 
+    # кэш сегментов: слайд, у которого не изменилось ничего, что влияет на пиксели, берётся готовым
+    segment_dir, frame_dir = out_dir / "cache" / "segments", out_dir / "cache" / "frames"
+    segment_dir.mkdir(parents=True, exist_ok=True)
+    frame_dir.mkdir(parents=True, exist_ok=True)
+
+    @cache
+    def stamp(name):  # ссылка на видео ответа — отпечаток скачанного файла
+        if name in videos:
+            return file_stamp(videos[name][0])
+        return None if "://" in name else file_stamp(ws.resolve(name))
+
+    look = {**split_theme(project)[1], "format": project["format"], "size": [renderer.W, renderer.H]}
+    contents = [slide_content(slide, look, stamp, cover_file) for slide in slides]
+    keys = [segment_key(c, contents[k - 1] if k else "") for k, c in enumerate(contents)]
+    signature = media.encoder_signature()
+
+    def cached(k):
+        segment, last_frame = segment_dir / f"{keys[k]}.mp4", frame_dir / f"{contents[k]}.png"
+        try:
+            meta = json.loads(segment.with_suffix(".json").read_text(encoding="utf-8"))
+            ready = segment.stat().st_size > 0 and last_frame.is_file()
+        except (OSError, ValueError):
+            return False
+        return ready and meta.get("encoder") == signature and meta.get("frames") == slides[k].frames
+
+    hits = [cached(k) for k in range(len(slides))]
+    log(f"Слайдов из кэша: {sum(hits)}, пересобираю: {len(slides) - sum(hits)}")
+
     stop = threading.Event()  # отмена или ошибка: остановить и кодирование звука
     with tempfile.TemporaryDirectory(prefix=".build_", dir=out_dir) as tmp, ThreadPoolExecutor(1) as audio_pool:
         audio_file = Path(tmp) / "audio.m4a"
@@ -2253,10 +2364,23 @@ def build(ws, slug, limit=None, log=print, progress=None, cancel=None, round_id=
         try:
             segments, last = [], None
             for k, (slide, chunk) in enumerate(zip(slides, chunks)):
-                seg = Path(tmp) / f"{k:03}.mp4"
+                segment = segment_dir / f"{keys[k]}.mp4"
+                segments.append(segment)
+                if hits[k]:
+                    last = None  # последний кадр понадобится, только если следующий слайд пересобирается
+                    continue
+                previous = last
+                if previous is None and k:
+                    previous = Image.open(frame_dir / f"{contents[k - 1]}.png").convert("RGB")
                 frames = render_slide(renderer, slide, chunk, social_cover, videos)
-                last = media.video_segment(seg, renderer.W, renderer.H, frames, slide.frames, last, cancel, on_frame)
-                segments.append(seg)
+                last = media.video_segment(
+                    segment, renderer.W, renderer.H, frames, slide.frames, previous, cancel, on_frame
+                )
+                _write_atomic(frame_dir / f"{contents[k]}.png", lambda p, img=last: img.save(p, format="PNG"))
+                meta = {"frames": slide.frames, "encoder": signature, "created": time.time()}
+                _write_atomic(
+                    segment.with_suffix(".json"), lambda p, m=meta: p.write_text(json.dumps(m), encoding="utf-8")
+                )
             while True:  # звук кодируется параллельно; отмену проверяем и пока ждём его
                 try:
                     audio_job.result(timeout=0.2)
@@ -2302,4 +2426,5 @@ def build(ws, slug, limit=None, log=print, progress=None, cancel=None, round_id=
         "duration": total_frames / FPS,
         "songs": n,
         "seconds": round(time.time() - started, 1),
+        "cache": {"segments_reused": sum(hits), "segments_encoded": len(slides) - sum(hits)},
     }

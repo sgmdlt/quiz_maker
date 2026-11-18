@@ -47,6 +47,9 @@ class FakeMedia:
         self.chunks = list(chunks)
         out.write_bytes(b"aac")
 
+    def encoder_signature(self):
+        return "fake"
+
     def video_segment(self, out, width, height, frames, n, previous, cancel=None, on_frame=None):
         static = isinstance(frames, Image.Image)
         self.previous.append(previous)
@@ -153,3 +156,56 @@ def test_failed_slide_drawing_leaves_no_video(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=FakeMedia())
     assert not list((ws.project_dir(slug) / "output").glob("*.mp4"))
+
+
+def _two_tracks(tmp_path):
+    return _quiz(tmp_path, [{"title": f"П{k}", "artist": "А", "start": 30.0} for k in range(2)])
+
+
+def _build(ws, slug):
+    media = FakeMedia()
+    result = qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=media)
+    return result["cache"], media
+
+
+def test_hint_edit_reencodes_its_question_and_next_slide(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    ws.patch_track(slug, ws.load(slug)["tracks"][1]["id"], {"hint": "подсказка"})
+    cache, _ = _build(ws, slug)  # заставка раунда, вопрос 1, вопрос 2, «Ответы», ответ 1, ответ 2
+    assert cache == {"segments_reused": 4, "segments_encoded": 2}  # вопрос 2 и переход в «Ответы»
+
+
+def test_last_slide_edit_reencodes_only_it(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    ws.patch_track(slug, ws.load(slug)["tracks"][1]["id"], {"title": "Другая"})
+    assert _build(ws, slug)[0] == {"segments_reused": 5, "segments_encoded": 1}
+
+
+def test_look_change_reencodes_everything(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    ws.patch_theme({"style.text": "#123456"}, [])
+    assert _build(ws, slug)[0] == {"segments_reused": 0, "segments_encoded": 6}
+
+
+def test_cached_slide_is_not_drawn(tmp_path, monkeypatch):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    drawn = []
+    orig = qc.Renderer.answer_card
+    monkeypatch.setattr(
+        qc.Renderer, "answer_card", lambda self, *a, **k: drawn.append(a[1]["title"]) or orig(self, *a, **k)
+    )
+    ws.patch_track(slug, ws.load(slug)["tracks"][1]["id"], {"title": "Другая"})
+    _, media = _build(ws, slug)
+    assert drawn == ["Другая"]  # ответ 1 из кэша не рисуется, ответ 2 — ровно один раз
+    assert len(media.encoded) == 1
+
+
+def test_broken_segment_is_reencoded(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _, media = _build(ws, slug)
+    media.encoded[2][0].write_bytes(b"")  # пустой файл сегмента вопроса 2
+    assert _build(ws, slug)[0] == {"segments_reused": 5, "segments_encoded": 1}
