@@ -24,6 +24,7 @@ make_quiz.py — конструктор видео-квизов «Угадай �
 """
 
 import argparse
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -127,6 +128,8 @@ def main():
     s.add_argument("--no-voice", action="store_true", help="без озвучки заставок")
 
     a = ap.parse_args()
+    for key, value in q.read_env(q.ROOT / ".env").items():  # ключи (Azure) — в .env, он не в git
+        os.environ.setdefault(key, value)
     ws = q.Workspace(a.home or q.ROOT)
 
     if a.cmd == "serve":

@@ -40,6 +40,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   его модели скачиваются в `library/voices/`. Пусто — без озвучки. Готовая речь кэшируется в
   `library/voices/speech/` по хэшу голоса и текста. Сервис edge-tts отвечает нестабильно
   (`NoAudioReceived` на часть запросов), поэтому `speech` делает до 12 попыток с растущей паузой.
+  Если задан `AZURE_SPEECH_KEY` (и `AZURE_SPEECH_REGION`; `make_quiz.py` читает их из `.env`, образец — `.env.example`), голоса `ru-RU-…` идут через официальный REST API
+  Azure Speech (`azure_tts.py`, тот же голос, бесплатный тариф F0), а не через edge-tts. Кэш речи общий.
   Громкость речи выравнивается через `extract_fragment`, как у отрывков. Если диктор читает дольше
   `timing.intro`/`timing.round`, заставка удлиняется. Под озвучку можно подложить фоновую музыку:
   `project.intro_music` (заставка квиза), `project.outro_music` (финал), `round.music` (правила раунда

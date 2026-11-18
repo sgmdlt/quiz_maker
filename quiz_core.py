@@ -1417,8 +1417,20 @@ _fragment_cache = OrderedDict()
 _fragment_lock = threading.Lock()
 
 
+def read_env(path):
+    """Переменные из .env: KEY=value, # — комментарий, кавычки вокруг значения снимаются."""
+    if not path.is_file():
+        return {}
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and not key.startswith("#"):
+            out[key.strip()] = value.strip().strip("'\"")
+    return out
+
+
 def speech(ws, voice, text):
-    """Озвучка текста: голоса Microsoft через edge-tts (ru-RU-…) или Piper (ru_RU-…).
+    """Озвучка текста: голоса Microsoft (ru-RU-…) через Azure, если задан AZURE_SPEECH_KEY, иначе edge-tts; Piper (ru_RU-…).
     Готовая речь кэшируется, громкость выравнивается так же, как у отрывков."""
     text = re.sub(r"\+([аеёиоуыэюяАЕЁИОУЫЭЮЯ])", "\\1\u0301", text)  # «р+еперов» → знак ударения
     folder = ws.library / "voices"
@@ -1429,7 +1441,12 @@ def speech(ws, voice, text):
     if not out.is_file():
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_suffix(".part" + out.suffix)
-        if edge:
+        if edge and os.environ.get("AZURE_SPEECH_KEY"):  # официальный API Azure: тот же голос, но стабильно
+            import azure_tts
+
+            url = azure_tts.endpoint(os.environ.get("AZURE_SPEECH_REGION", ""))
+            tmp.write_bytes(azure_tts.synthesize(text, voice, os.environ["AZURE_SPEECH_KEY"], url))
+        elif edge:
             import edge_tts
 
             for attempt in range(12):  # сервис Microsoft отвечает через раз — повторяем
