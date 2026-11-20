@@ -126,7 +126,7 @@ uv run make_quiz.py serve [--port 9000] [--no-browser]
 uv run make_quiz.py new "Название" --links ссылки-пример.txt
 uv run make_quiz.py add <slug> файл.txt
 uv run make_quiz.py download|covers|preview <slug>
-uv run make_quiz.py build <slug> [--limit 2] [--round "Раунд"] [--no-download]  # --limit: первые N из каждого раунда; --round: пробник раунда без общих заставок
+uv run make_quiz.py build <slug> [--limit 2] [--round "Раунд"] [--no-download] [--force]  # --limit: первые N из каждого раунда; --round: пробник раунда без общих заставок; --force: без кэша
 uv run make_quiz.py --home <папка> …             # другой корень вместо папки со скриптами
 uv run cover.py <slug> [--port 8790]             # отдельный конструктор обложки для соцсетей (cover.py + web/cover.html)
 ```
@@ -155,6 +155,13 @@ uv run cover.py <slug> [--port 8790]             # отдельный конст
   `build(..., media=...)`. Ролик собирается по сегментам: каждый слайд — отдельное видео без звука
   (`video_segment`, получает последний кадр предыдущего слайда для перехода и возвращает свой), звук ролика —
   один AAC (`audio_track`, кодируется параллельно с видео), в конце `concat` склеивает всё с `-c copy`.
+  **Кэш сборки** (`projects/<slug>/output/cache/`): сегмент слайда лежит по ключу `segment_key` — отпечаток всего,
+  что влияет на пиксели (`slide_content`: подписи, поля трека с ответа, оформление, размер кадра, mtime файлов,
+  у вопроса — входные данные звука), плюс отпечаток предыдущего слайда (переход). Рядом сайдкар (кадры, подпись
+  энкодера) и JPEG последнего кадра. Аудиодорожка — по `audio_key` (входные данные звука, без нарезки). Отрывки
+  нарезаются только для новой аудиодорожки и пересобираемых вопросов. При изменении отрисовки или кодирования
+  поднимать `CACHE_VERSION`. Оформление и тайминги входят в ключ — их правка пересобирает всё.
+  `build(cache_policy="rebuild")` / `--force` / «Пересобрать всё» — без кэша; `build` возвращает `cache` со счётчиками.
   Тесты подставляют `FakeMedia` из `tests/test_build_media.py` — звук слайдов и первый кадр
   проверяются без ffmpeg; сквозные тесты с настоящим ffmpeg — `test_build_regular_round_answer_seconds`
   и `tests/test_incremental_build.py`.

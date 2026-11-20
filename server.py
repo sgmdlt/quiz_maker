@@ -244,7 +244,7 @@ class App:
 
         return self.jobs.start("preview", slug, run, {"track_id": track_id})
 
-    def start_build(self, slug, limit=None, round_id=None, narration="voiced"):
+    def start_build(self, slug, limit=None, round_id=None, narration="voiced", cache_policy="reuse"):
         if self.jobs.running(slug, "build"):
             raise q.QuizError("Сборка уже идёт")
 
@@ -258,9 +258,11 @@ class App:
                 cancel=job.cancel,
                 round_id=round_id,
                 narration=narration,
+                cache_policy=cache_policy,
             )
 
-        return self.jobs.start("build", slug, run, {"limit": limit, "round": round_id, "narration": narration})
+        params = {"limit": limit, "round": round_id, "narration": narration, "cache_policy": cache_policy}
+        return self.jobs.start("build", slug, run, params)
 
     def start_sheet(self, slug):
         def run(job):
@@ -583,6 +585,7 @@ def start_job(h, slug, kind):
             int(limit) if limit else None,
             data.get("round") or None,
             "silent" if data.get("voice") is False else "voiced",
+            "rebuild" if data.get("cache_policy") == "rebuild" else "reuse",
         )
     h.send_json(job.to_dict())
 

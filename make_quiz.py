@@ -126,6 +126,7 @@ def main():
     s.add_argument("--round", help="только этот раунд (название или id) — пробный ролик")
     s.add_argument("--no-download", action="store_true", help="не докачивать треки перед сборкой")
     s.add_argument("--no-voice", action="store_true", help="без озвучки заставок")
+    s.add_argument("--force", action="store_true", help="пересобрать всё, не беря слайды и звук из кэша")
 
     a = ap.parse_args()
     for key, value in q.read_env(q.ROOT / ".env").items():  # ключи (Azure) — в .env, он не в git
@@ -197,8 +198,14 @@ def main():
                 progress=progress_bar,
                 round_id=a.round,
                 narration="silent" if a.no_voice else "voiced",
+                cache_policy="rebuild" if a.force else "reuse",
             )
-            print(f"\n  видео     {ws.resolve(r['video'])}")
+            c = r["cache"]
+            sound = "из кэша" if c["audio"] == "reused" else "закодирован"
+            print(
+                f"\n  кэш       слайдов из кэша {c['segments_reused']}, пересобрано {c['segments_encoded']}, звук {sound}"
+            )
+            print(f"  видео     {ws.resolve(r['video'])}")
             print(f"  обложка   {ws.resolve(r['thumbnail'])}")
             print(f"  описание  {ws.resolve(r['description'])}")
     except q.QuizError as e:

@@ -54,6 +54,8 @@ class FakeMedia:
         static = isinstance(frames, Image.Image)
         self.previous.append(previous)
         self.encoded.append((out, n, frames if static else None))
+        for _ in range(n if on_frame else 0):
+            on_frame()
         out.write_bytes(b"segment")
         return frames if static else Image.new("RGB", (width, height))
 
@@ -162,9 +164,9 @@ def _two_tracks(tmp_path):
     return _quiz(tmp_path, [{"title": f"П{k}", "artist": "А", "start": 30.0} for k in range(2)])
 
 
-def _build(ws, slug):
+def _build(ws, slug, **kw):
     media = FakeMedia()
-    result = qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=media)
+    result = qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=media, **kw)
     return result["cache"], media
 
 
@@ -241,3 +243,22 @@ def test_sound_edits_reencode_audio_track(tmp_path, edit):
     _build(ws, slug)
     edit(ws, slug, ws.load(slug)["tracks"][0]["id"])
     assert _build(ws, slug)[0]["audio"] == "encoded"
+
+
+def test_rebuild_policy_reencodes_everything(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    cache, _ = _build(ws, slug, cache_policy="rebuild")
+    assert cache == {"segments_reused": 0, "segments_encoded": 6, "audio": "encoded"}
+    assert _build(ws, slug)[0]["segments_encoded"] == 0  # кэш после полной пересборки снова годен
+
+
+def test_progress_counts_only_rebuilt_slides(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    ws.patch_track(slug, ws.load(slug)["tracks"][1]["id"], {"title": "Другая"})
+    stages = []
+    _build(ws, slug, progress=lambda frac, stage: stages.append((frac, stage)))
+    video = [(f, st) for f, st in stages if st.startswith("Пересобираю")]
+    assert video and all("1 из 6" in st for _, st in video)
+    assert video[-1][0] > 0.9  # единственный пересобираемый слайд — почти вся работа

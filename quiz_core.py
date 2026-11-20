@@ -2211,8 +2211,20 @@ def concat_segments(segments, audio, out):
             partial.unlink(missing_ok=True)
 
 
-def build(ws, slug, limit=None, log=print, progress=None, cancel=None, round_id=None, narration="voiced", media=None):
-    """Собирает видео. Возвращает пути к видео, обложке ролика и описанию.
+def build(
+    ws,
+    slug,
+    limit=None,
+    log=print,
+    progress=None,
+    cancel=None,
+    round_id=None,
+    narration="voiced",
+    media=None,
+    cache_policy="reuse",
+):
+    """Собирает видео. Возвращает пути к видео, обложке ролика и описанию, статистику кэша.
+    cache_policy — "reuse" (неизменившиеся слайды и звук берутся из кэша) | "rebuild" (всё заново, кэш обновляется).
     round_id (id или название раунда) — пробный ролик только из этого раунда, без общей заставки и финала.
     narration — "voiced" | "silent" (без озвучки заставок, например, когда сервис голоса недоступен).
     media — побочные эффекты сборки (Media); в тестах — заглушка."""
@@ -2321,9 +2333,10 @@ def build(ws, slug, limit=None, log=print, progress=None, cancel=None, round_id=
             return False
         return ready and meta.get("encoder") == signature and meta.get("frames") == slides[k].frames
 
-    hits = [cached(k) for k in range(len(slides))]
+    reuse = cache_policy == "reuse"
+    hits = [reuse and cached(k) for k in range(len(slides))]
     audio_file = audio_dir / f"{audio_key(slides, project['voice'], project['music_volume'], stamp)}.m4a"
-    audio_state = "reused" if (file_stamp(audio_file) or [0, 0])[1] > 0 else "encoded"
+    audio_state = "reused" if reuse and (file_stamp(audio_file) or [0, 0])[1] > 0 else "encoded"
     log(
         f"Слайдов из кэша: {sum(hits)}, пересобираю: {len(slides) - sum(hits)}; звук: "
         + ("из кэша" if audio_state == "reused" else "кодирую")
@@ -2384,14 +2397,16 @@ def build(ws, slug, limit=None, log=print, progress=None, cancel=None, round_id=
         chunks = slide_chunks([k for k, s in enumerate(slides) if s.kind == "question" and not hits[k]])
     written = [0]
     render_start = time.time()
+    misses = len(slides) - sum(hits)
+    work_frames = sum(s.frames for s, hit in zip(slides, hits) if not hit) or 1  # из кэша — уже готово
 
     def on_frame():
         written[0] += 1
         if written[0] % 15 == 0:
-            frac = written[0] / total_frames
+            frac = written[0] / work_frames
             elapsed = time.time() - render_start
             eta = elapsed / frac * (1 - frac) if frac > 0.02 else None
-            stage = "Собираю видео" + (f", осталось ~{fmt_ts(eta)}" if eta else "")
+            stage = f"Пересобираю {misses} из {len(slides)} слайдов" + (f", осталось ~{fmt_ts(eta)}" if eta else "")
             progress(0.05 + 0.93 * frac, stage)
 
     stop = threading.Event()  # отмена или ошибка: остановить и кодирование звука

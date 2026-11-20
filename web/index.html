@@ -1494,6 +1494,7 @@ function renderBuild() {
       </div>
       ${problems.length ? `<div class="problems"><b>${blocking.length ? "Перед сборкой нужно исправить" : "Стоит проверить"}</b><ul>${problems.map(([id, m]) => `<li><a data-goto="${id}">${esc(m)}</a></li>`).join("")}</ul></div>` : ""}
       <label class="check" style="margin-bottom:16px"><span class="switch"><input type="checkbox" id="shuffle" ${p.shuffle ? "checked" : ""}><span></span></span>Перемешать порядок вопросов при сборке</label>
+      <label class="check" style="margin-bottom:16px" title="Не брать готовые слайды и звук из кэша прошлых сборок"><span class="switch"><input type="checkbox" id="rebuildAll"><span></span></span>Пересобрать всё</label>
       ${p.voice ? `<label class="check" style="margin-bottom:16px"><span class="switch"><input type="checkbox" id="withVoice" ${store.get("withVoice", true) ? "checked" : ""}><span></span></span>С озвучкой заставок</label>` : ""}
       <div class="row">
         <span class="row" style="gap:6px">
@@ -1548,7 +1549,8 @@ async function startBuild(limit, round) {
   if (round !== undefined) store.set("testRound", round);
   stopPlayback();
   const voice = !P().voice || store.get("withVoice", true);
-  await startJob("build", limit ? { limit, round, voice } : { voice });
+  const cache_policy = $("#rebuildAll")?.checked ? "rebuild" : "reuse";
+  await startJob("build", limit ? { limit, round, voice, cache_policy } : { voice, cache_policy });
   renderBuild();
 }
 function updateBuildProgress() {
@@ -1561,7 +1563,8 @@ function updateBuildProgress() {
   box.innerHTML = `
     ${running ? `<div class="progress"><i style="width:${Math.round(j.progress * 100)}%"></i></div><div class="hint">${esc(j.stage || "Начинаю…")} · ${Math.round(j.progress * 100)}%</div>` :
       j.state === "error" ? `<div class="problems" style="margin-top:14px"><b>Сборка не удалась</b><div style="white-space:pre-line;margin-top:6px">${esc(j.error)}</div></div>` :
-      j.state === "cancelled" ? `<p class="hint">Сборка остановлена.</p>` : ""}
+      j.state === "cancelled" ? `<p class="hint">Сборка остановлена.</p>` :
+      j.state === "done" && j.result?.cache ? `<p class="hint" style="margin-top:10px">Собрано за ${fmtTime(j.result.seconds).replace(/\.\d$/, "")}: слайдов из кэша ${j.result.cache.segments_reused}, пересобрано ${j.result.cache.segments_encoded}, звук ${j.result.cache.audio === "reused" ? "из кэша" : "закодирован заново"}.</p>` : ""}
     ${j.log.length ? `<details class="log" ${open ? "open" : ""} style="margin-top:10px"><summary>Журнал</summary><pre>${esc(j.log.join("\n"))}</pre></details>` : ""}`;
 }
 
