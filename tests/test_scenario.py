@@ -111,3 +111,20 @@ def test_clip_lengths_match_scenario_clips():
     p = _quiz([{"id": "r1", "title": "Хиты", "seconds": 10}, {"id": "r2", "title": "Блиц", "seconds": 6}])
     p["tracks"] = [_track("a", round="r1"), _track("b", round="r1", start2=60.0), _track("c", round="r2")]
     assert sc.clip_lengths(p) == {"a": 10.0, "b": 5.0, "c": 6.0}
+
+
+def test_three_tries_last_question_of_triple_holds_in_silence_before_answer():
+    p = _quiz([{"id": "r1", "title": "Три попытки", "kind": "three_tries"}], timing={"answer_gap": 2.0})
+    slides = _slides(p, {"r1": [_track(c) for c in "abcdef"]}, scope="round_trial")
+    questions = [s for s in slides if s.kind == "question"]
+    hold = 2 * sc.FPS
+    assert [q.hold_frames for q in questions] == [0, 0, hold, 0, 0, hold]
+    third, first = questions[2], questions[0]
+    assert third.frames == first.frames + hold  # отсчёт той же длины, плюс тишина
+    assert third.sound[-1] == sc.Silence(hold * sc.SAMPLES_PER_FRAME)
+
+
+def test_regular_round_questions_do_not_hold():
+    p = _quiz([{"id": "r1", "title": "Хиты"}], timing={"answer_gap": 2.0})
+    slides = _slides(p, {"r1": [_track("a"), _track("b")]})
+    assert all(s.hold_frames == 0 for s in slides if s.kind == "question")

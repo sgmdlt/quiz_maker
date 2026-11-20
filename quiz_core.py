@@ -1121,8 +1121,9 @@ class Renderer:
         self.ring.draw(frame, (self.cx, self.cy), levels[i], i / FPS, n_frames / FPS, pre_frames / FPS)
         return frame
 
-    def question_frames(self, base, levels, n_frames, pre_frames=0):
+    def question_frames(self, base, levels, n_frames, pre_frames=0, hold_frames=0):
         """Кадры вопроса: визуализатор по настоящему спектру + обратный отсчёт.
+        hold_frames — кадры после отсчёта: кольцо пустое, на цифрах 0.
         Кольцо рисуется на вырезке параллельно в несколько потоков (Pillow отпускает GIL)."""
         box = self.ring.box((self.cx, self.cy))
         clean = base.crop(box)
@@ -1134,7 +1135,7 @@ class Renderer:
             return crop
 
         frame = base.copy()
-        total = pre_frames + n_frames
+        total = pre_frames + n_frames + hold_frames
         with ThreadPoolExecutor(max_workers=RENDER_THREADS) as pool:
             for start in range(0, total, 32):  # пачками, чтобы не держать в памяти весь вопрос
                 for crop in pool.map(ring, range(start, min(total, start + 32))):
@@ -1858,7 +1859,7 @@ def preview(ws, slug, track_id=None, log=print):
         )
 
     q = picked.pop("question")
-    lead, q_frames = q.lead_frames, q.frames - q.lead_frames
+    lead, q_frames = q.lead_frames, q.frames - q.lead_frames - q.hold_frames
     qt = q.texts
     base = r.question_base(qt["label"], qt["prompt"], qt["hint"], (qt["round_label"], qt["round_title"]))
     levels = _question_levels(r, q)
@@ -1985,7 +1986,8 @@ def render_slide(renderer, slide, audio, social_cover, videos):
     if slide.kind == "question":
         base = renderer.question_base(t["label"], t["prompt"], t["hint"], side)
         levels = analyze(audio.mean(axis=1), SAMPLE_RATE, slide.frames, FPS, renderer.ring.cfg)
-        return renderer.question_frames(base, levels, slide.frames - slide.lead_frames, slide.lead_frames)
+        countdown = slide.frames - slide.lead_frames - slide.hold_frames
+        return renderer.question_frames(base, levels, countdown, slide.lead_frames, slide.hold_frames)
     if slide.kind == "triple_answer":
         rows = list(slide.tracks)
         cards = [renderer.answer_group_card(t["label"], rows, k + 1, side) for k in range(len(rows))]
@@ -2035,6 +2037,7 @@ def slide_content(slide, look, stamp, social_cover=""):
         "track_frames": slide.track_frames,
         "round_id": slide.round_id,
         "texts": slide.texts,
+        "hold_frames": slide.hold_frames,
     }
     if slide.kind in ("answer", "triple_answer"):  # остальные слайды рисуются только по подписям (и звуку)
         data["tracks"] = [{k: v for k, v in t.items() if k not in PICTURE_FREE_TRACK_FIELDS} for t in slide.tracks]

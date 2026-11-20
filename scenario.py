@@ -60,6 +60,7 @@ class Slide:
     music: str = ""  # фоновая музыка слайда
     chapter: str = ""  # глава в описании YouTube, которую открывает этот слайд
     round_id: str = ""  # раунд, к которому относится слайд; у общих слайдов квиза пусто
+    hold_frames: int = 0  # вопрос: после отсчёта держится в тишине (последний вопрос тройки перед её ответом)
     lead_frames: int = 0  # вопрос: пауза перед отсчётом, кольцо полное, звука нет
     track_frames: tuple = ()  # ответ на тройку вопросов: кадров на каждую песню
 
@@ -249,7 +250,8 @@ def build_scenario(project, rounds, narration_seconds, opening, scope):
             round_label, round_name = round_side(texts, lv)
             return {"label": label_text, "round_label": round_label, "round_title": round_name}, lv
 
-        def question(label, track, q_base=q_base, a_frames=a_frames, gap=gap):
+        def question(label, track, hold=0, q_base=q_base, a_frames=a_frames, gap=gap):
+            """Слайд вопроса; hold — кадров тишины после отсчёта. Возвращает звук ответа на него."""
             q_frames = q_base + (frames_for(SPLIT_PAUSE) if track["start2"] is not None else 0)
             q_sound, a_sound = track_sound(track, q_frames, a_frames)
             slide_texts, lv = side_texts(label, "question_label")
@@ -257,11 +259,16 @@ def build_scenario(project, rounds, narration_seconds, opening, scope):
             add(
                 Slide(
                     "question",
-                    gap + q_frames,
+                    gap + q_frames + hold,
                     slide_texts,
                     (track,),
-                    (Silence(gap * SAMPLES_PER_FRAME), *q_sound),
+                    (
+                        Silence(gap * SAMPLES_PER_FRAME),
+                        *q_sound,
+                        *((Silence(hold * SAMPLES_PER_FRAME),) if hold else ()),
+                    ),
                     lead_frames=gap,
+                    hold_frames=hold,
                 )
             )
             return a_sound
@@ -280,7 +287,11 @@ def build_scenario(project, rounds, narration_seconds, opening, scope):
 
         if three_tries:  # после каждой тройки вопросов — слайд ответа, песни под свои отрывки
             for g, group in enumerate(groups, start=1):
-                answer_sound = [part for label, track in group for part in question(label, track)]
+                # последний вопрос тройки держится в тишине, чтобы ответ не начинался сразу за отрывком
+                holds = [0] * (len(group) - 1) + [answer_gap]
+                answer_sound = [
+                    part for (label, track), hold in zip(group, holds) for part in question(label, track, hold)
+                ]
                 slide_texts, _ = side_texts(g, "answer_label")
                 add(
                     Slide(

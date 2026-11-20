@@ -83,7 +83,8 @@ def test_build_three_tries_round(tmp_path, monkeypatch):
         "Вопрос 2.3 из 2",
         "Ответ 2 из 2",
     ]
-    expected = t["round"] + 6 * (3 + t["question"]) + 2 * (3 * 2 + t["answer_gap"])
+    # последний вопрос каждой тройки держится в тишине ещё answer_gap перед её ответом
+    expected = t["round"] + 6 * (3 + t["question"]) + 2 * t["answer_gap"] + 2 * (3 * 2 + t["answer_gap"])
     assert abs(result["duration"] - expected) < 0.1
     assert "Группа" not in result["description_text"]  # ответов в описании нет, только главы
 
