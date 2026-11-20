@@ -955,6 +955,7 @@ VIDEO_TEXT_SCALE = 0.75  # подпись ответа поверх видео �
 
 LOGO_SCALE = 1.6  # во сколько раз логотип-картинка выше солнца из столбиков
 ROUND_LIFT = 0.05  # заставка тура поднята на 5% высоты кадра
+QUESTION_TEXT_LIFT = 0.04  # текст вопроса (надпись и подсказка) ближе к кольцу (доля короткой стороны кадра)
 ROUND_LOGO_DROP = 0.04  # и логотип на ней ближе к названию (доля короткой стороны кадра)
 
 
@@ -1102,7 +1103,7 @@ class Renderer:
         self.ring.paint_static(img, (self.cx, self.cy))
         d = ImageDraw.Draw(img)
         max_w = self.W * 0.86
-        y = self.cy + self.ring.visual_radius + self.u * 0.015
+        y = self.cy + self.ring.visual_radius + self.u * (0.015 - QUESTION_TEXT_LIFT)
         if prompt:
             font, lines = fit_text(d, prompt, max_w, self.u * 0.07, self.u * 0.045, 2, self.hf)
             y = draw_lines(d, lines, font, self.cx, y, self.c("text"))
@@ -2000,7 +2001,7 @@ def render_slide(renderer, slide, audio, social_cover, videos):
     return renderer.answer_card(t["label"], row, side)
 
 
-CACHE_VERSION = 1  # поднять при изменении отрисовки или кодирования слайдов: старый кэш сегментов не подойдёт
+CACHE_VERSION = 2  # поднять при изменении отрисовки или кодирования слайдов: старый кэш сегментов не подойдёт
 AAC_REALTIME_SPEED = 11  # AAC 192k кодируется примерно в 11 раз быстрее реального времени (замер, 8 ядер)
 CACHE_MAX_AGE_DAYS = 30  # файлы кэша сборки, которые не использовались дольше, удаляются
 CACHE_MAX_BYTES = 2 * 1024**3  # больше — удаляются давно не использованные (кроме файлов текущей сборки)
