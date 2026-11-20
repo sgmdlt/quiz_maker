@@ -23,6 +23,7 @@ class FakeMedia:
         self.chunks = []  # звук ролика по слайдам
         self.concats = []  # списки сегментов, переданные в склейку
         self.cuts = []
+        self.broken_concats = 0  # сколько первых склеек падает, как ffmpeg на несовместимых сегментах
         self.previous = []  # последний кадр предыдущего слайда, переданный каждому сегменту (переход)
 
     @property
@@ -61,6 +62,8 @@ class FakeMedia:
 
     def concat(self, segments, audio, out):
         self.concats.append(list(segments))
+        if len(self.concats) <= self.broken_concats:
+            raise qc.QuizError("ffmpeg завершился с ошибкой: Non-monotonous DTS")
         out.write_bytes(b"")
 
 
@@ -262,3 +265,31 @@ def test_progress_counts_only_rebuilt_slides(tmp_path):
     video = [(f, st) for f, st in stages if st.startswith("Пересобираю")]
     assert video and all("1 из 6" in st for _, st in video)
     assert video[-1][0] > 0.9  # единственный пересобираемый слайд — почти вся работа
+
+
+def test_failed_concat_rebuilds_everything_once(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    media = FakeMedia()
+    media.broken_concats = 1
+    result = qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=media)
+    assert len(media.concats) == 2
+    assert result["cache"] == {"segments_reused": 0, "segments_encoded": 6, "audio": "encoded"}
+
+
+def test_concat_failing_after_rebuild_is_an_error(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    media = FakeMedia()
+    media.broken_concats = 99
+    with pytest.raises(qc.QuizError, match="Не удалось склеить ролик"):
+        qc.build(ws, slug, round_id="r1", log=lambda *_: None, media=media)
+    assert len(media.concats) == 2
+
+
+def test_unwritable_cache_is_a_clear_error(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    output = ws.project_dir(slug) / "output"
+    output.mkdir(parents=True)
+    (output / "cache").write_text("не папка")
+    with pytest.raises(qc.QuizError, match="кэш сборки"):
+        _build(ws, slug)
