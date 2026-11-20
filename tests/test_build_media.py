@@ -1,5 +1,8 @@
 """Сборка ролика с тестовыми побочными эффектами: без ffmpeg, сети и диктора."""
 
+import os
+import time
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -293,3 +296,41 @@ def test_unwritable_cache_is_a_clear_error(tmp_path):
     (output / "cache").write_text("не папка")
     with pytest.raises(qc.QuizError, match="кэш сборки"):
         _build(ws, slug)
+
+
+def _stale(ws, slug, name, days_ago, size=10):
+    path = ws.project_dir(slug) / "output" / "cache" / "segments" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    old = time.time() - days_ago * 86400
+    os.utime(path, (old, old))
+    return path
+
+
+def test_old_cache_files_are_removed_after_build(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    old = _stale(ws, slug, "old.mp4", qc.CACHE_MAX_AGE_DAYS + 1)
+    recent = _stale(ws, slug, "recent.mp4", 1)
+    _build(ws, slug)
+    assert not old.exists()
+    assert recent.exists()
+
+
+def test_oversized_cache_drops_least_recently_used_but_keeps_current_build(tmp_path, monkeypatch):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    older, newer = _stale(ws, slug, "older.mp4", 3, size=1000), _stale(ws, slug, "newer.mp4", 2, size=1000)
+    monkeypatch.setattr(qc, "CACHE_MAX_BYTES", 1)  # кэш текущей сборки один превышает лимит
+    cache, _ = _build(ws, slug)
+    assert not older.exists() and not newer.exists()
+    assert cache["segments_reused"] == 6  # файлы текущей сборки на месте
+    assert _build(ws, slug)[0]["segments_reused"] == 6
+
+
+def test_failed_build_does_not_prune(tmp_path, monkeypatch):
+    ws, slug = _two_tracks(tmp_path)
+    old = _stale(ws, slug, "old.mp4", qc.CACHE_MAX_AGE_DAYS + 1)
+    monkeypatch.setattr(qc.Renderer, "answer_card", lambda *_: (_ for _ in ()).throw(RuntimeError("не нарисовалось")))
+    with pytest.raises(RuntimeError):
+        _build(ws, slug)
+    assert old.exists()

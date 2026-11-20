@@ -1999,6 +1999,8 @@ def render_slide(renderer, slide, audio, social_cover, videos):
 
 
 CACHE_VERSION = 1  # поднять при изменении отрисовки или кодирования слайдов: старый кэш сегментов не подойдёт
+CACHE_MAX_AGE_DAYS = 30  # файлы кэша сборки, которые не использовались дольше, удаляются
+CACHE_MAX_BYTES = 2 * 1024**3  # больше — удаляются давно не использованные (кроме файлов текущей сборки)
 # поля трека, которых нет на слайде ответа (подсказка и вопрос попадают на слайд вопроса через его подписи)
 PICTURE_FREE_TRACK_FIELDS = ("path", "start", "start2", "hint", "question")
 
@@ -2178,6 +2180,24 @@ def _write_atomic(path, write):
         partial.unlink(missing_ok=True)
 
 
+def prune_cache(cache_dir, keep):
+    """Кэш сборки после удачной сборки: файлы keep (текущая сборка) отмечаются использованными и остаются,
+    остальные удаляются, если не использовались CACHE_MAX_AGE_DAYS или кэш больше CACHE_MAX_BYTES."""
+    now = time.time()
+    keep = {Path(p) for p in keep}
+    for path in keep:
+        if path.is_file():
+            os.utime(path, (now, now))
+    files = sorted((p.stat().st_mtime, p.stat().st_size, p) for p in cache_dir.rglob("*") if p.is_file())
+    total = sum(size for _, size, _ in files)
+    for mtime, size, path in files:  # от давно не использованных к свежим
+        if path in keep:
+            continue
+        if now - mtime > CACHE_MAX_AGE_DAYS * 86400 or total > CACHE_MAX_BYTES:
+            path.unlink(missing_ok=True)
+            total -= size
+
+
 def encode_video_segment(out, width, height, frames, n, previous, cancel=None, on_frame=None):
     """Кадры одного слайда → видео без звука в out. previous — последний кадр предыдущего слайда (для перехода).
     Возвращает последний кадр этого слайда."""
@@ -2344,7 +2364,8 @@ def build(
         return ready and meta.get("encoder") == signature and meta.get("frames") == slides[k].frames
 
     def assemble(cache_policy):
-        """Сегменты слайдов и звук (из кэша или заново) и склейка ролика. Возвращает (попадания, состояние звука)."""
+        """Сегменты слайдов и звук (из кэша или заново) и склейка ролика.
+        Возвращает (попадания, состояние звука, файлы кэша этой сборки)."""
         reuse = cache_policy == "reuse"
         hits = [reuse and cached(k) for k in range(len(slides))]
         audio_file = audio_dir / f"{audio_key(slides, project['voice'], project['music_volume'], stamp)}.m4a"
@@ -2465,18 +2486,21 @@ def build(
                 media.concat(segments, audio_file, out)
             except QuizError as e:
                 raise ConcatFailed() from e
-        return hits, audio_state
+        current = [*segments, *(p.with_suffix(".json") for p in segments), audio_file]
+        return hits, audio_state, current + [frame_dir / f"{c}.jpg" for c in contents]
 
     try:
-        hits, audio_state = assemble(cache_policy)
+        hits, audio_state, current = assemble(cache_policy)
     except ConcatFailed as e:  # несовместимые сегменты (например, после обновления ffmpeg) — один раз всё заново
         if cache_policy == "rebuild":
             raise QuizError(f"Не удалось склеить ролик: {e.__cause__}") from e
         log(f"Склейка не удалась, пересобираю всё без кэша: {e.__cause__}")
         try:
-            hits, audio_state = assemble("rebuild")
+            hits, audio_state, current = assemble("rebuild")
         except ConcatFailed as again:
             raise QuizError(f"Не удалось склеить ролик даже после полной пересборки: {again.__cause__}") from again
+
+    prune_cache(cache_dir, current)
 
     # 6. Значок YouTube и текст описания с таймкодами
     progress(0.99, "Готовлю значок и описание")
