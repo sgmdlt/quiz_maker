@@ -79,6 +79,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Скачивание** (`youtube.py`): yt-dlp вызывается как внешняя команда, `-f bestaudio/best`, кэш
   в `library/youtube/<id>.*` вместе с `.info.json` и миниатюрой. Метаданные берутся из полей
   `track/artists/album/release_year`, иначе разбирается заголовок. Начало отрывка берётся из `?t=`.
+  Если yt-dlp пишет, что cookies аккаунта устарели (`--cookies-from-browser` из настроек), скачивание повторяется
+  без cookies (`_retry_without_cookies`), результат помечается `cookies: "stale"`, журнал подсказывает их обновить.
   Для YouTube yt-dlp нужен JS-движок. Зависимости ставятся через **uv** (так попросил пользователь):
   `pyproject.toml` + `uv.lock`, `package = false`, скрипты запускаются как `uv run make_quiz.py …`.
   yt-dlp[default] и deno (пакет из PyPI) ставятся в `.venv`. Проверено: под `uv run` yt-dlp

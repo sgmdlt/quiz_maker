@@ -1747,6 +1747,8 @@ def download_tracks(ws, slug, ids=None, log=print, states=None, progress=None, c
             done.append(t["id"])
             shown = {"title": t.get("title") or res["title"], "artist": t.get("artist") or res["artist"]}
             log(f"Скачан: {track_label(shown)}")
+            if res.get("cookies") == "stale":  # из кэша — без этого поля
+                log(youtube.STALE_COOKIES_HINT)
         except youtube.Cancelled:
             st["state"] = "cancelled"
         except youtube.DownloadError as e:

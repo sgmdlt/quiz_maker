@@ -214,24 +214,30 @@ def download_video(url, dest, extra_args=()):
     out = Path(dest) / f"{key}.mp4"
     if out.is_file():
         return out
-    r = subprocess.run(
-        cmd
-        + [
-            "-f",
-            "bv*[height<=1080]+ba/b",
-            "--merge-output-format",
-            "mp4",
-            "--no-playlist",
-            "-o",
-            str(out),
-            *extra_args,
-            url,
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if r.returncode != 0 or not out.is_file():
-        raise DownloadError(friendly_error(r.stdout.splitlines() + r.stderr.splitlines(), True))
+
+    def run(args):
+        r = subprocess.run(
+            cmd
+            + [
+                "-f",
+                "bv*[height<=1080]+ba/b",
+                "--merge-output-format",
+                "mp4",
+                "--no-playlist",
+                "-o",
+                str(out),
+                *args,
+                url,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        return r.returncode == 0 and out.is_file(), r.stdout.splitlines() + r.stderr.splitlines()
+
+    ok, lines, cookies = _retry_without_cookies(run, extra_args)
+    if not ok:
+        error = friendly_error(lines, True)
+        raise DownloadError(f"{error} {STALE_COOKIES_HINT}" if cookies == "stale" else error)
     return out
 
 
@@ -255,6 +261,42 @@ def _result(key, audio, thumb, info_path):
 
 
 # ───────────────────────── скачивание ─────────────────────────
+
+
+COOKIE_OPTIONS = ("--cookies-from-browser", "--cookies")  # у обоих значение — следующим аргументом или через «=»
+STALE_COOKIES_HINT = (
+    "Cookies YouTube в браузере устарели, скачал без них. Чтобы обновить: откройте youtube.com в браузере, "
+    "проверьте, что вы вошли в аккаунт, и закройте браузер."
+)
+
+
+def without_cookies(extra_args):
+    """Дополнительные параметры yt-dlp без cookies браузера или файла."""
+    out, skip_value = [], False
+    for arg in extra_args:
+        if skip_value:
+            skip_value = False
+        elif arg in COOKIE_OPTIONS:
+            skip_value = True
+        elif not arg.startswith(tuple(f"{o}=" for o in COOKIE_OPTIONS)):
+            out.append(arg)
+    return out
+
+
+def stale_cookies(lines):
+    """yt-dlp сообщил, что cookies аккаунта больше не действуют (браузер их обновил)."""
+    return any("cookies are no longer valid" in line.lower() for line in lines)
+
+
+def _retry_without_cookies(run, extra_args):
+    """run(параметры) → (успех, строки вывода). При устаревших cookies повторяет без них.
+    Возвращает (успех, строки, "as_configured" | "stale")."""
+    ok, lines = run(list(extra_args))
+    cleaned = without_cookies(extra_args)
+    if not ok and stale_cookies(lines) and cleaned != list(extra_args):
+        ok, lines = run(cleaned)
+        return ok, lines, "stale"
+    return ok, lines, "as_configured"
 
 
 def friendly_error(lines, has_js):
@@ -299,7 +341,7 @@ def download(url, dest, on_progress=None, cancel=None, extra_args=(), has_js=Tru
     if cached:
         return cached
     key, _, _ = parse_url(url)
-    args = cmd + [
+    base = cmd + [
         "-f",
         "bestaudio/best",
         "--no-playlist",
@@ -311,31 +353,37 @@ def download(url, dest, on_progress=None, cancel=None, extra_args=(), has_js=Tru
         "--write-thumbnail",
         "--convert-thumbnails",
         "jpg",
-        *extra_args,
-        url,
     ]
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    lines = []
-    try:
-        for line in proc.stdout:
-            line = line.rstrip()
-            if not line:
-                continue
-            lines.append(line)
-            del lines[:-40]
-            m = re.search(r"\[download\]\s+([\d.]+)%", line)
-            if m and on_progress:
-                on_progress(min(1.0, float(m.group(1)) / 100))
-            if cancel is not None and cancel.is_set():
+
+    def run(args):
+        proc = subprocess.Popen(
+            base + [*args, url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+        )
+        lines = []
+        try:
+            for line in proc.stdout:
+                line = line.rstrip()
+                if not line:
+                    continue
+                lines.append(line)
+                del lines[:-40]
+                m = re.search(r"\[download\]\s+([\d.]+)%", line)
+                if m and on_progress:
+                    on_progress(min(1.0, float(m.group(1)) / 100))
+                if cancel is not None and cancel.is_set():
+                    proc.kill()
+                    raise Cancelled()
+            rc = proc.wait()
+        finally:
+            if proc.poll() is None:
                 proc.kill()
-                raise Cancelled()
-        rc = proc.wait()
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-    if cancel is not None and cancel.is_set():
-        raise Cancelled()
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        return rc == 0 and _files_for(dest, key)[0] is not None, lines
+
+    ok, lines, cookies = _retry_without_cookies(run, extra_args)
+    if not ok:
+        error = friendly_error(lines, has_js)
+        raise DownloadError(f"{error} {STALE_COOKIES_HINT}" if cookies == "stale" else error)
     audio, thumb, info = _files_for(dest, key)
-    if rc != 0 or not audio:
-        raise DownloadError(friendly_error(lines, has_js))
-    return _result(key, audio, thumb, info)
+    return {**_result(key, audio, thumb, info), "cookies": cookies}
