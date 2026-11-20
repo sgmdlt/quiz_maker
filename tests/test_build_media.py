@@ -173,21 +173,21 @@ def test_hint_edit_reencodes_its_question_and_next_slide(tmp_path):
     _build(ws, slug)
     ws.patch_track(slug, ws.load(slug)["tracks"][1]["id"], {"hint": "подсказка"})
     cache, _ = _build(ws, slug)  # заставка раунда, вопрос 1, вопрос 2, «Ответы», ответ 1, ответ 2
-    assert cache == {"segments_reused": 4, "segments_encoded": 2}  # вопрос 2 и переход в «Ответы»
+    assert cache == {"segments_reused": 4, "segments_encoded": 2, "audio": "reused"}  # вопрос 2 и переход
 
 
 def test_last_slide_edit_reencodes_only_it(tmp_path):
     ws, slug = _two_tracks(tmp_path)
     _build(ws, slug)
     ws.patch_track(slug, ws.load(slug)["tracks"][1]["id"], {"title": "Другая"})
-    assert _build(ws, slug)[0] == {"segments_reused": 5, "segments_encoded": 1}
+    assert _build(ws, slug)[0] == {"segments_reused": 5, "segments_encoded": 1, "audio": "reused"}
 
 
 def test_look_change_reencodes_everything(tmp_path):
     ws, slug = _two_tracks(tmp_path)
     _build(ws, slug)
     ws.patch_theme({"style.text": "#123456"}, [])
-    assert _build(ws, slug)[0] == {"segments_reused": 0, "segments_encoded": 6}
+    assert _build(ws, slug)[0] == {"segments_reused": 0, "segments_encoded": 6, "audio": "reused"}
 
 
 def test_cached_slide_is_not_drawn(tmp_path, monkeypatch):
@@ -208,4 +208,36 @@ def test_broken_segment_is_reencoded(tmp_path):
     ws, slug = _two_tracks(tmp_path)
     _, media = _build(ws, slug)
     media.encoded[2][0].write_bytes(b"")  # пустой файл сегмента вопроса 2
-    assert _build(ws, slug)[0] == {"segments_reused": 5, "segments_encoded": 1}
+    assert _build(ws, slug)[0] == {"segments_reused": 5, "segments_encoded": 1, "audio": "reused"}
+
+
+def test_unchanged_quiz_cuts_no_clips(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    first, _ = _build(ws, slug)
+    cache, media = _build(ws, slug)
+    assert first["audio"] == "encoded"
+    assert cache == {"segments_reused": 6, "segments_encoded": 0, "audio": "reused"}
+    assert media.cuts == []  # звук не нужен ни кодировщику, ни кольцу
+
+
+def test_rebuilt_question_cuts_only_its_clip(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    ws.patch_track(slug, ws.load(slug)["tracks"][1]["id"], {"hint": "подсказка"})
+    _, media = _build(ws, slug)
+    assert [start for _, start, _ in media.cuts] == [30.0]  # отрывок вопроса 2 — для кольца
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda ws, slug, tid: ws.patch_track(slug, tid, {"start": 40.0}),
+        lambda ws, slug, tid: ws.patch(slug, {"music_volume": 0.5}),
+        lambda ws, slug, tid: (ws.root / "0.wav").write_bytes(b"\0"),  # трек заменили: новый размер и mtime
+    ],
+)
+def test_sound_edits_reencode_audio_track(tmp_path, edit):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    edit(ws, slug, ws.load(slug)["tracks"][0]["id"])
+    assert _build(ws, slug)[0]["audio"] == "encoded"

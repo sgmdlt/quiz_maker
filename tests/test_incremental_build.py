@@ -74,8 +74,8 @@ def test_unchanged_quiz_reuses_every_segment(tmp_path):
     ws, slug = _quiz(tmp_path)
     first = qc.build(ws, slug, round_id="r1", log=lambda *_: None)
     second = qc.build(ws, slug, round_id="r1", log=lambda *_: None)
-    assert first["cache"] == {"segments_reused": 0, "segments_encoded": 6}  # 6 слайдов, кэш пуст
-    assert second["cache"] == {"segments_reused": 6, "segments_encoded": 0}
+    assert first["cache"] == {"segments_reused": 0, "segments_encoded": 6, "audio": "encoded"}  # 6 слайдов, кэш пуст
+    assert second["cache"] == {"segments_reused": 6, "segments_encoded": 0, "audio": "reused"}
     assert _probe(tmp_path / second["video"]) == _probe(tmp_path / first["video"])
 
 
@@ -84,7 +84,20 @@ def test_track_title_edit_reencodes_its_answer_and_next_slide(tmp_path):
     qc.build(ws, slug, round_id="r1", log=lambda *_: None)
     ws.patch_track(slug, _track_ids(ws, slug)[0], {"title": "Новое название"})
     result = qc.build(ws, slug, round_id="r1", log=lambda *_: None)
-    assert result["cache"] == {"segments_reused": 4, "segments_encoded": 2}  # ответ 1 и переход в ответ 2
+    # ответ 1 и переход в ответ 2; звук не менялся
+    assert result["cache"] == {"segments_reused": 4, "segments_encoded": 2, "audio": "reused"}
+    frames, video_seconds, audio_seconds = _probe(tmp_path / result["video"])
+    assert frames == 10 * qc.FPS
+    assert abs(audio_seconds - video_seconds) < 0.05
+
+
+def test_clip_start_edit_reencodes_sound_and_keeps_it_in_sync(tmp_path):
+    ws, slug = _quiz(tmp_path)
+    qc.build(ws, slug, round_id="r1", log=lambda *_: None)
+    ws.patch_track(slug, _track_ids(ws, slug)[0], {"start": 5.0})
+    result = qc.build(ws, slug, round_id="r1", log=lambda *_: None)
+    assert result["cache"]["audio"] == "encoded"
+    assert result["cache"]["segments_encoded"] == 2  # вопрос 1 (кольцо по новому отрывку) и переход в вопрос 2
     frames, video_seconds, audio_seconds = _probe(tmp_path / result["video"])
     assert frames == 10 * qc.FPS
     assert abs(audio_seconds - video_seconds) < 0.05
