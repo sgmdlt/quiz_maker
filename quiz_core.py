@@ -1999,6 +1999,7 @@ def render_slide(renderer, slide, audio, social_cover, videos):
 
 
 CACHE_VERSION = 1  # поднять при изменении отрисовки или кодирования слайдов: старый кэш сегментов не подойдёт
+AAC_REALTIME_SPEED = 11  # AAC 192k кодируется примерно в 11 раз быстрее реального времени (замер, 8 ядер)
 CACHE_MAX_AGE_DAYS = 30  # файлы кэша сборки, которые не использовались дольше, удаляются
 CACHE_MAX_BYTES = 2 * 1024**3  # больше — удаляются давно не использованные (кроме файлов текущей сборки)
 # поля трека, которых нет на слайде ответа (подсказка и вопрос попадают на слайд вопроса через его подписи)
@@ -2238,6 +2239,56 @@ def concat_segments(segments, audio, out):
             partial.unlink(missing_ok=True)
 
 
+def _nonempty(path):
+    return (file_stamp(path) or [0, 0])[1] > 0
+
+
+def slide_audio(slides, needed, media, narration_audio, videos, music_volume):
+    """Звук слайдов needed (номера в slides), выровненный по кадрам: {номер слайда: звук}.
+    Нарезает только отрывки этих слайдов; фоновая музыка у подряд идущих слайдов звучит без перерыва."""
+    needed = list(needed)
+    windows = list(
+        dict.fromkeys(
+            (part.path, part.start, part.window)
+            for k in needed
+            for part in slides[k].sound
+            if isinstance(part, sc.Clip)
+        )
+    )
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+        cut = dict(zip(windows, pool.map(lambda window: media.cut(*window), windows)))
+
+    def part_audio(part):
+        if isinstance(part, sc.Clip):
+            window = cut[(part.path, part.start, part.window)]
+            return with_fades(window[part.offset : part.offset + part.samples], part.fade_in, part.fade_out)
+        if isinstance(part, sc.Silence):
+            return np.zeros((part.samples, 2), dtype=np.float32)
+        if isinstance(part, sc.Narration):
+            return narration_audio(part.text)
+        return with_fades(media.cut(*videos[part.url], part.samples), part.fade_in, part.fade_out)
+
+    audios = {k: np.concatenate([part_audio(p) for p in slides[k].sound]) if slides[k].sound else None for k in needed}
+    for music, group in itertools.groupby(range(len(slides)), key=lambda k: slides[k].music):
+        group = list(group)
+        if not music or not set(group) & set(needed):
+            continue
+        lengths = [slides[k].frames * SAMPLES_PER_FRAME for k in group]
+        bed = with_fades(media.music(music, sum(lengths)), 0.5, 1.5) * music_volume
+        for k, part in zip(group, np.split(bed, np.cumsum(lengths)[:-1])):
+            if k in audios:
+                if audios[k] is not None:
+                    part[: len(audios[k])] += audios[k][: len(part)]
+                audios[k] = part
+    chunks = {}
+    for k, audio in audios.items():
+        chunk = np.zeros((slides[k].frames * SAMPLES_PER_FRAME, 2), dtype=np.float32)
+        if audio is not None:
+            chunk[: min(len(chunk), len(audio))] = audio[: len(chunk)]
+        chunks[k] = chunk
+    return chunks
+
+
 def build(
     ws,
     slug,
@@ -2358,7 +2409,7 @@ def build(
         segment, last_frame = segment_dir / f"{keys[k]}.mp4", frame_dir / f"{contents[k]}.jpg"
         try:
             meta = json.loads(segment.with_suffix(".json").read_text(encoding="utf-8"))
-            ready = segment.stat().st_size > 0 and last_frame.is_file()
+            ready = _nonempty(segment) and last_frame.is_file()
         except (OSError, ValueError):
             return False
         return ready and meta.get("encoder") == signature and meta.get("frames") == slides[k].frames
@@ -2369,65 +2420,23 @@ def build(
         reuse = cache_policy == "reuse"
         hits = [reuse and cached(k) for k in range(len(slides))]
         audio_file = audio_dir / f"{audio_key(slides, project['voice'], project['music_volume'], stamp)}.m4a"
-        audio_state = "reused" if reuse and (file_stamp(audio_file) or [0, 0])[1] > 0 else "encoded"
+        audio_state = "reused" if reuse and _nonempty(audio_file) else "encoded"
         log(
             f"Слайдов из кэша: {sum(hits)}, пересобираю: {len(slides) - sum(hits)}; звук: "
             + ("из кэша" if audio_state == "reused" else "кодирую")
         )
 
         # 5. Звук нужен только новой аудиодорожке (весь ролик) и пересобираемым вопросам (кольцо по отрывку)
-        def slide_chunks(needed):
-            """Звук слайдов needed, выровненный по кадрам: {номер слайда: звук}."""
-            windows = list(
-                dict.fromkeys(
-                    (c.path, c.start, c.window) for k in needed for c in slides[k].sound if isinstance(c, sc.Clip)
-                )
-            )
-            if windows:
-                progress(0.02, "Нарезаю отрывки")
-                log("Нарезаю отрывки…")
-            with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
-                cut = dict(zip(windows, pool.map(lambda w: media.cut(*w), windows)))
-            if cancel is not None and cancel.is_set():
-                raise Cancelled()
-
-            def part_audio(part):
-                if isinstance(part, sc.Clip):
-                    win = cut[(part.path, part.start, part.window)]
-                    return with_fades(win[part.offset : part.offset + part.samples], part.fade_in, part.fade_out)
-                if isinstance(part, sc.Silence):
-                    return np.zeros((part.samples, 2), dtype=np.float32)
-                if isinstance(part, sc.Narration):
-                    return narration_audio(part.text)
-                return with_fades(media.cut(*videos[part.url], part.samples), part.fade_in, part.fade_out)
-
-            audios = {
-                k: np.concatenate([part_audio(p) for p in slides[k].sound]) if slides[k].sound else None for k in needed
-            }
-            # фоновая музыка: подряд идущие слайды с одной музыкой звучат без перерыва
-            for music, group in itertools.groupby(range(len(slides)), key=lambda k: slides[k].music):
-                ks = list(group)
-                if not music or not set(ks) & set(needed):
-                    continue
-                lens = [slides[k].frames * SAMPLES_PER_FRAME for k in ks]
-                bed = with_fades(media.music(music, sum(lens)), 0.5, 1.5) * float(project["music_volume"])
-                for k, part in zip(ks, np.split(bed, np.cumsum(lens)[:-1])):
-                    if k in audios:
-                        if audios[k] is not None:
-                            part[: len(audios[k])] += audios[k][: len(part)]
-                        audios[k] = part
-            chunks = {}
-            for k, audio in audios.items():
-                chunk = np.zeros((slides[k].frames * SAMPLES_PER_FRAME, 2), dtype=np.float32)
-                if audio is not None:
-                    chunk[: min(len(chunk), len(audio))] = audio[: len(chunk)]
-                chunks[k] = chunk
-            return chunks
-
         if audio_state == "encoded":
-            chunks = slide_chunks(range(len(slides)))
+            needed = range(len(slides))
         else:
-            chunks = slide_chunks([k for k, s in enumerate(slides) if s.kind == "question" and not hits[k]])
+            needed = [k for k, slide in enumerate(slides) if slide.kind == "question" and not hits[k]]
+        if needed:
+            progress(0.02, "Нарезаю отрывки")
+            log("Нарезаю отрывки…")
+        chunks = slide_audio(slides, needed, media, narration_audio, videos, float(project["music_volume"]))
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         written = [0]
         render_start = time.time()
         misses = len(slides) - sum(hits)
@@ -2444,7 +2453,8 @@ def build(
 
         stop = threading.Event()  # отмена или ошибка: остановить и кодирование звука
         with ThreadPoolExecutor(1) as audio_pool:
-            audio_job = None
+            audio_job, audio_start = None, time.time()
+            audio_estimate = total_frames / FPS / AAC_REALTIME_SPEED
             if audio_state == "encoded":  # кодируется параллельно с видео
                 audio_job = audio_pool.submit(
                     media.audio_track, audio_file, [chunks[k] for k in range(len(slides))], stop
@@ -2471,13 +2481,20 @@ def build(
                     _write_atomic(
                         segment.with_suffix(".json"), lambda p, m=meta: p.write_text(json.dumps(m), encoding="utf-8")
                     )
-                while audio_job is not None:  # отмену проверяем и пока ждём звук
+                while audio_job is not None:  # видео готово, ждём звук: показываем его ход и проверяем отмену
                     try:
                         audio_job.result(timeout=0.2)
                         break
                     except TimeoutError:
                         if cancel is not None and cancel.is_set():
                             raise Cancelled() from None
+                    elapsed = time.time() - audio_start
+                    left = max(0.0, audio_estimate - elapsed)
+                    frac = min(0.99, elapsed / audio_estimate) if audio_estimate else 0.99
+                    # когда пересобирались и слайды, их кадры уже заняли полосу до конца
+                    progress(
+                        0.05 + 0.93 * (frac if not misses else 1), f"Кодирую звук ролика, осталось ~{fmt_ts(left)}"
+                    )
             except BaseException:
                 stop.set()
                 raise

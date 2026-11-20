@@ -201,7 +201,7 @@ def main():
                 cache_policy="rebuild" if a.force else "reuse",
             )
             c = r["cache"]
-            sound = "из кэша" if c["audio"] == "reused" else "закодирован"
+            sound = "из кэша" if c["audio"] == "reused" else "закодирован заново"
             print(
                 f"\n  кэш       слайдов из кэша {c['segments_reused']}, пересобрано {c['segments_encoded']}, звук {sound}"
             )

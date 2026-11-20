@@ -26,6 +26,7 @@ class FakeMedia:
         self.chunks = []  # звук ролика по слайдам
         self.concats = []  # списки сегментов, переданные в склейку
         self.cuts = []
+        self.audio_seconds = 0  # сколько «кодируется» звук
         self.broken_concats = 0  # сколько первых склеек падает, как ffmpeg на несовместимых сегментах
         self.previous = []  # последний кадр предыдущего слайда, переданный каждому сегменту (переход)
 
@@ -49,6 +50,7 @@ class FakeMedia:
 
     def audio_track(self, out, chunks, cancel=None):
         self.chunks = list(chunks)
+        time.sleep(self.audio_seconds)
         out.write_bytes(b"aac")
 
     def encoder_signature(self):
@@ -334,3 +336,17 @@ def test_failed_build_does_not_prune(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         _build(ws, slug)
     assert old.exists()
+
+
+def test_progress_moves_while_only_sound_is_encoded(tmp_path):
+    ws, slug = _two_tracks(tmp_path)
+    _build(ws, slug)
+    ws.patch(slug, {"music_volume": 0.5})  # меняется только звук: все слайды из кэша
+    media, stages = FakeMedia(), []
+    media.audio_seconds = 1
+    result = qc.build(
+        ws, slug, round_id="r1", log=lambda *_: None, media=media, progress=lambda f, st: stages.append((f, st))
+    )
+    assert result["cache"] == {"segments_reused": 6, "segments_encoded": 0, "audio": "encoded"}
+    sound = [f for f, st in stages if st.startswith("Кодирую звук")]
+    assert len(sound) >= 2 and sound[-1] > sound[0]  # полоса идёт, а не стоит
