@@ -131,6 +131,7 @@ DEFAULT_PROJECT = {
     "covers": {"online": True, "itunes_country": "US"},
     "rounds": [],  # [{id, title, rules}], у трека — id своего тура
     "tracks": [],
+    "deleted_tracks": [],  # корзина: удалённые треки целиком, «Вернуть» кладёт трек обратно в tracks
 }
 
 DEFAULT_TRACK = {
@@ -575,7 +576,10 @@ class Workspace:
         return self.update(slug, lambda p: p["tracks"].extend(new_track(**t) for t in tracks))
 
     def remove_track(self, slug, track_id):
-        return self.update(slug, lambda p: p.__setitem__("tracks", [t for t in p["tracks"] if t["id"] != track_id]))
+        return self.update(slug, lambda p: _move_track(p, track_id, "tracks", "deleted_tracks"))
+
+    def restore_track(self, slug, track_id):
+        return self.update(slug, lambda p: _move_track(p, track_id, "deleted_tracks", "tracks"))
 
     def reorder(self, slug, ids):
         def apply(p):
@@ -698,6 +702,12 @@ def _sha1(path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _move_track(p, track_id, source, target):
+    track = next(t for t in p[source] if t["id"] == track_id)
+    p[source].remove(track)
+    p[target].append(track)
 
 
 def _find_track(project, track_id):

@@ -691,6 +691,7 @@ https://music.youtube.com/watch?v=… | 1:05 | Название | Исполни
       </div>
       <div class="list-bar" id="listBar"></div>
       <ol class="tracks" id="trackList"></ol>
+      <div id="trash"></div>
     </div>
     <details class="section">
       <summary class="hint" style="cursor:pointer">Настройки скачивания</summary>
@@ -888,7 +889,19 @@ function renderTracksList() {
   list.innerHTML = tracks.length ? tracks.map(trackRow).join("") :
     `<div class="empty"><strong>В этом раунде пока нет треков</strong>Вставьте ссылки в поле выше — для пробы хватит двух-трёх.</div>`;
   renderListBar();
+  renderTrash();
   tracks.forEach(t => { updateStatus(t.id); loadWave(t.id); });
+}
+function renderTrash() {
+  const box = $("#trash"), deleted = P().deleted_tracks; if (!box) return;
+  box.innerHTML = deleted.length ? `<details style="margin-top:14px"><summary class="hint" style="cursor:pointer">Удалённые (${deleted.length})</summary>
+    ${deleted.map(t => `<div class="row" style="margin-top:8px"><span>${esc(trackLabel(t))}</span><button class="btn small" data-restore="${t.id}">Вернуть</button></div>`).join("")}</details>` : "";
+  for (const b of $$("[data-restore]", box)) b.onclick = () => restoreTrack(b.dataset.restore);
+}
+function trackLabel(t) { return [t.artist, t.title].filter(Boolean).join(" — ") || t.url || "трек"; }
+async function restoreTrack(id) {
+  try { S.d = await api("POST", `/api/projects/${S.slug}/tracks/${id}/restore`); updateCount(); renderTracksList(); }
+  catch (e) { fail(e); }
 }
 function refreshTrackRows() {
   renderListBar();
@@ -1005,9 +1018,8 @@ async function replaceUrl(id) {
 }
 async function deleteTrack(id) {
   const t = trackById(id);
-  if (!confirm(`Удалить из квиза «${t.title || t.url || "трек"}»? Скачанный файл останется в библиотеке.`)) return;
   if (S.play.id === id) stopPlayback();
-  try { await api("DELETE", `/api/projects/${S.slug}/tracks/${id}`); P().tracks = P().tracks.filter(x => x.id !== id); updateCount(); renderTracksList(); }
+  try { await api("DELETE", `/api/projects/${S.slug}/tracks/${id}`); P().tracks = P().tracks.filter(x => x.id !== id); P().deleted_tracks.push(t); updateCount(); renderTracksList(); }
   catch (e) { fail(e); }
 }
 async function saveOrder(ids) {

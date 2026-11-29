@@ -560,6 +560,12 @@ def delete_track(h, slug, tid):
     h.send_json({"ok": True})
 
 
+@route("POST", "/api/projects/([\\w-]+)/tracks/([\\w]+)/restore")
+def restore_track(h, slug, tid):
+    h.ws.restore_track(slug, tid)
+    h.send_json(h.app.project_payload(slug))
+
+
 @route("POST", "/api/projects/([\\w-]+)/order")
 def reorder(h, slug):
     h.ws.reorder(slug, h.read_json().get("ids") or [])
