@@ -87,6 +87,13 @@ def gap_seconds(project, rnd):
     return float(rnd["gap"] if rnd.get("gap") is not None else project["timing"]["gap"])
 
 
+def pause_before_answer_seconds(project, rnd):
+    """«Три попытки»: тишина после последнего вопроса тройки перед её ответом — своя у раунда (можно 0)
+    или общая пауза после ответа."""
+    own = rnd.get("pause_before_answer")
+    return float(own if own is not None else project["timing"]["answer_gap"])
+
+
 def is_three_tries(rnd):
     return rnd.get("kind") == "three_tries"
 
@@ -288,7 +295,7 @@ def build_scenario(project, rounds, narration_seconds, opening, scope):
         if three_tries:  # после каждой тройки вопросов — слайд ответа, песни под свои отрывки
             for g, group in enumerate(groups, start=1):
                 # последний вопрос тройки держится в тишине, чтобы ответ не начинался сразу за отрывком
-                holds = [0] * (len(group) - 1) + [answer_gap]
+                holds = [0] * (len(group) - 1) + [round(pause_before_answer_seconds(project, rnd) * FPS)]
                 answer_sound = [
                     part for (label, track), hold in zip(group, holds) for part in question(label, track, hold)
                 ]

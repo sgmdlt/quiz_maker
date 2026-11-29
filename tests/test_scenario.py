@@ -128,3 +128,14 @@ def test_regular_round_questions_do_not_hold():
     p = _quiz([{"id": "r1", "title": "Хиты"}], timing={"answer_gap": 2.0})
     slides = _slides(p, {"r1": [_track("a"), _track("b")]})
     assert all(s.hold_frames == 0 for s in slides if s.kind == "question")
+
+
+def test_three_tries_round_sets_its_own_pause_before_answer():
+    rounds = [
+        {"id": "r1", "title": "Три попытки", "kind": "three_tries", "pause_before_answer": 4.0},
+        {"id": "r2", "title": "Без паузы", "kind": "three_tries", "pause_before_answer": 0},
+    ]
+    p = _quiz(rounds, timing={"answer_gap": 1.0})
+    slides = _slides(p, {"r1": [_track(c) for c in "abc"], "r2": [_track(c) for c in "def"]})
+    holds = [s.hold_frames for s in slides if s.kind == "question"]
+    assert holds == [0, 0, 4 * sc.FPS, 0, 0, 0]
