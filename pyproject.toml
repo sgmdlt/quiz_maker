@@ -8,11 +8,11 @@ dependencies = [
     "pillow>=10.2",
     "numpy>=1.26",
     # yt-dlp с компонентом EJS: нужен для YouTube вместе с JavaScript-движком
-    "yt-dlp[default]>=2026.10.26",
+    "yt-dlp[default]>=2026.12.12",
     # JavaScript-движок для yt-dlp; ставится из PyPI, отдельная установка не нужна
-    "deno>=2.9.8",
-    "piper-tts>=1.8.0",
-    "edge-tts>=7.3.1",
+    "deno>=2.9.10",
+    "piper-tts>=1.9.2",
+    "edge-tts>=7.4.2",
 ]
 
 [tool.uv]
@@ -24,7 +24,7 @@ package = false
 dev = [
     "deptry==0.25.1",
     "pytest>=9.2.0",
-    "ruff>=0.17.4",
+    "ruff>=0.17.8",
 ]
 
 [tool.pytest.ini_options]
